@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>CSV/XLSX Flashcards</title>
+    <title>Flashcards</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
@@ -16,8 +16,8 @@
             class="brand-image"
           />
           <div class="brand-text">
-            <h1>CSV/XLSX Flashcards</h1>
-            <p>Load a 2‑column CSV or XLSX and flip through the cards.</p>
+            <h1>Flashcards</h1>
+            <p>Load a CSV, Anki TSV/TXT export, or XLSX and flip through the cards.</p>
           </div>
         </div>
         <div class="controls">
@@ -25,9 +25,9 @@
             <input
               id="csvFile"
               type="file"
-              accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             />
-            <span>Choose CSV/XLSX</span>
+            <span>Choose File</span>
           </label>
           <button id="clearBtn" type="button" class="secondary" disabled>Clear</button>
         </div>
@@ -35,11 +35,20 @@
 
       <section class="status" id="status">No file loaded.</section>
 
+      <section class="tag-filter" id="tagFilterSection" hidden>
+        <div class="tag-filter-heading">
+          <h2>Filter by tags</h2>
+          <button id="clearTagFiltersBtn" type="button" class="secondary" disabled>Clear filters</button>
+        </div>
+        <p>Select one or more tags. Cards must have every selected tag; their original file order is kept.</p>
+        <div class="tag-filter-options" id="tagFilterOptions"></div>
+      </section>
+
       <section class="card-area" aria-live="polite">
         <button id="prevBtn" type="button" class="nav" disabled>Prev</button>
         <div class="card" id="card" role="button" tabindex="0" aria-label="Flashcard">
           <div class="card-inner">
-            <div class="card-face card-front" id="cardFront">Load a CSV to begin</div>
+            <div class="card-face card-front" id="cardFront">Load a file to begin</div>
             <div class="card-face card-back" id="cardBack">Back of card</div>
           </div>
         </div>
@@ -71,7 +80,10 @@
 
       <section class="help">
         <h2>File format</h2>
-        <p>Use two columns: front, back. Works with CSV or XLSX. Example:</p>
+        <p>Use front and back columns. Anki text exports can include a third, space-separated tags column. CSV and XLSX files are also supported. Example TSV:</p>
+        <pre><code>What is the capital of France?&#9;Paris&#9;Yellow Lecture1
+What is 2 + 2?&#9;4&#9;Lecture1 SlideQuestion</code></pre>
+        <p>Filters match all selected tags and keep the cards in their imported order.</p>
         <pre><code>Capital of France,Paris
 "2 + 2",4
 "Term with, comma","Definition with, comma"</code></pre>
