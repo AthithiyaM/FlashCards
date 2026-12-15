@@ -13,6 +13,9 @@ const goodBtn = document.getElementById("goodBtn");
 const badBtn = document.getElementById("badBtn");
 const allTab = document.getElementById("allTab");
 const badTab = document.getElementById("badTab");
+const tagFilterSection = document.getElementById("tagFilterSection");
+const tagFilterOptions = document.getElementById("tagFilterOptions");
+const clearTagFiltersBtn = document.getElementById("clearTagFiltersBtn");
 const indexLabel = document.getElementById("indexLabel");
 const countLabel = document.getElementById("countLabel");
 
@@ -21,13 +24,51 @@ let originalCards = [];
 let badCards = [];
 let currentIndex = 0;
 let currentView = "all";
+let selectedTags = new Set();
 
 function setStatus(message) {
   statusEl.textContent = message;
 }
 
 function getActiveDeck() {
+  const sourceDeck = currentView === "bad" ? badCards : cards;
+  if (!selectedTags.size) return sourceDeck;
+  return sourceDeck.filter((card) => [...selectedTags].every((tag) => card.tags.includes(tag)));
+}
+
+function getSourceDeck() {
   return currentView === "bad" ? badCards : cards;
+}
+
+function updateTagFilters() {
+  const availableTags = [...new Set(originalCards.flatMap((card) => card.tags))].sort((a, b) => a.localeCompare(b));
+  tagFilterSection.hidden = availableTags.length === 0;
+  tagFilterOptions.replaceChildren();
+
+  availableTags.forEach((tag, index) => {
+    const label = document.createElement("label");
+    label.className = "tag-option";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.value = tag;
+    checkbox.checked = selectedTags.has(tag);
+    checkbox.id = `tagFilter${index}`;
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) selectedTags.add(tag);
+      else selectedTags.delete(tag);
+      currentIndex = 0;
+      updateTagFilters();
+      showCard(currentIndex);
+      updateControlState();
+      setStatus(selectedTags.size ? `Filtering by ${[...selectedTags].join(" + ")}.` : `Loaded ${originalCards.length} cards.`);
+    });
+    const text = document.createElement("span");
+    text.textContent = tag;
+    label.append(checkbox, text);
+    tagFilterOptions.append(label);
+  });
+
+  clearTagFiltersBtn.disabled = selectedTags.size === 0;
 }
 
 function updateTabs() {
@@ -64,8 +105,8 @@ function showCard(index) {
   if (!activeDeck.length) {
     frontEl.textContent =
       currentView === "bad"
-        ? "No bad cards yet"
-        : "Load a CSV to begin";
+        ? selectedTags.size && badCards.length ? "No bad cards match these tags" : "No bad cards yet"
+        : selectedTags.size && cards.length ? "No cards match these tags" : "Load a file to begin";
     backEl.textContent = "Back of card";
     cardEl.classList.remove("is-flipped");
     updateProgress();
@@ -86,7 +127,7 @@ function clampIndex(index) {
   return index;
 }
 
-function parseCSV(text) {
+function parseDelimited(text, delimiter) {
   const rows = [];
   let current = [];
   let field = "";
@@ -108,7 +149,7 @@ function parseCSV(text) {
       }
     } else if (char === '"') {
       inQuotes = true;
-    } else if (char === ',') {
+    } else if (char === delimiter) {
       current.push(field);
       field = "";
     } else if (char === '\n') {
@@ -127,6 +168,16 @@ function parseCSV(text) {
   }
 
   return rows;
+}
+
+function parseCSV(text) {
+  return parseDelimited(text, ",");
+}
+
+function parseTSV(text) {
+  const ankiMetadataLine = /^#(?:separator:|html:|tags(?:\s+column)?:|deck column:|notetype column:|columns:)/i;
+  const content = text.split(/\r?\n/).filter((line) => !ankiMetadataLine.test(line.trim())).join("\n");
+  return parseDelimited(content, "\t");
 }
 
 function parseXLSX(data) {
@@ -148,27 +199,30 @@ function toCards(rows) {
   let nextId = 1;
   const mapped = rows
     .map((row) => {
-      const front = (row[0] ?? "").trim();
-      const back = (row[1] ?? "").trim();
-      return { id: nextId++, front, back };
+      const front = String(row[0] ?? "").trim();
+      const back = String(row[1] ?? "").trim();
+      const tags = String(row[2] ?? "").trim().split(/\s+/).filter(Boolean);
+      return { id: nextId++, front, back, tags };
     })
     .filter((card) => card.front.length > 0 || card.back.length > 0);
 
   return mapped;
 }
 
-function loadCardsFromText(text) {
-  const rows = parseCSV(text);
+function loadCardsFromText(text, isTabSeparated = false) {
+  const rows = isTabSeparated ? parseTSV(text) : parseCSV(text);
   const mappedCards = toCards(rows);
 
   if (mappedCards.length === 0) {
-    setStatus("No usable rows found. Make sure the CSV has two columns.");
+    setStatus("No usable rows found. Make sure the file has front and back columns.");
     cards = [];
     originalCards = [];
     badCards = [];
+    selectedTags.clear();
     currentIndex = 0;
     currentView = "all";
     updateTabs();
+    updateTagFilters();
     showCard(0);
     updateControlState();
     return;
@@ -177,9 +231,11 @@ function loadCardsFromText(text) {
   cards = mappedCards;
   originalCards = mappedCards.slice();
   badCards = [];
+  selectedTags.clear();
   currentIndex = 0;
   currentView = "all";
   updateTabs();
+  updateTagFilters();
   setStatus(`Loaded ${cards.length} cards.`);
   showCard(currentIndex);
   updateControlState();
@@ -189,13 +245,15 @@ function loadCardsFromRows(rows) {
   const mappedCards = toCards(rows);
 
   if (mappedCards.length === 0) {
-    setStatus("No usable rows found. Make sure the file has two columns.");
+    setStatus("No usable rows found. Make sure the file has front and back columns.");
     cards = [];
     originalCards = [];
     badCards = [];
+    selectedTags.clear();
     currentIndex = 0;
     currentView = "all";
     updateTabs();
+    updateTagFilters();
     showCard(0);
     updateControlState();
     return;
@@ -204,9 +262,11 @@ function loadCardsFromRows(rows) {
   cards = mappedCards;
   originalCards = mappedCards.slice();
   badCards = [];
+  selectedTags.clear();
   currentIndex = 0;
   currentView = "all";
   updateTabs();
+  updateTagFilters();
   setStatus(`Loaded ${cards.length} cards.`);
   showCard(currentIndex);
   updateControlState();
@@ -233,6 +293,7 @@ fileInput.addEventListener("change", (event) => {
 
   const fileName = file.name.toLowerCase();
   const isXlsx = fileName.endsWith(".xlsx");
+  const isTabSeparated = fileName.endsWith(".tsv") || fileName.endsWith(".txt");
 
   const reader = new FileReader();
   reader.onload = () => {
@@ -244,7 +305,8 @@ fileInput.addEventListener("change", (event) => {
         loadCardsFromRows(rows);
       } else {
         const text = String(reader.result ?? "");
-        loadCardsFromText(text);
+        const hasTabs = text.includes("\t");
+        loadCardsFromText(text, isTabSeparated || hasTabs);
       }
     } catch (error) {
       setStatus("Failed to parse the file. Check the format and try again.");
@@ -280,7 +342,18 @@ flipBtn.addEventListener("click", () => {
 shuffleBtn.addEventListener("click", () => {
   const activeDeck = getActiveDeck();
   if (!activeDeck.length) return;
-  shuffleDeck(activeDeck);
+  const sourceDeck = getSourceDeck();
+  if (!selectedTags.size) {
+    shuffleDeck(sourceDeck);
+  } else {
+    shuffleDeck(activeDeck);
+    let nextMatch = 0;
+    sourceDeck.forEach((card, index) => {
+      if ([...selectedTags].every((tag) => card.tags.includes(tag))) {
+        sourceDeck[index] = activeDeck[nextMatch++];
+      }
+    });
+  }
   currentIndex = 0;
   showCard(currentIndex);
   setStatus("Shuffled cards.");
@@ -290,9 +363,11 @@ resetBtn.addEventListener("click", () => {
   if (!originalCards.length) return;
   cards = originalCards.slice();
   badCards = [];
+  selectedTags.clear();
   currentView = "all";
   currentIndex = 0;
   updateTabs();
+  updateTagFilters();
   showCard(currentIndex);
   setStatus("Restored original order.");
   updateControlState();
@@ -303,12 +378,23 @@ clearBtn.addEventListener("click", () => {
   cards = [];
   originalCards = [];
   badCards = [];
+  selectedTags.clear();
   currentIndex = 0;
   currentView = "all";
   updateTabs();
+  updateTagFilters();
   setStatus("No file loaded.");
   showCard(0);
   updateControlState();
+});
+
+clearTagFiltersBtn.addEventListener("click", () => {
+  selectedTags.clear();
+  currentIndex = 0;
+  updateTagFilters();
+  showCard(currentIndex);
+  updateControlState();
+  setStatus("Tag filters cleared.");
 });
 
 function removeFromBad(cardId) {
@@ -321,9 +407,11 @@ function removeFromBad(cardId) {
 goodBtn.addEventListener("click", () => {
   const activeDeck = getActiveDeck();
   if (!activeDeck.length) return;
-  const removed = activeDeck.splice(currentIndex, 1)[0];
+  const removed = activeDeck[currentIndex];
 
   if (currentView === "all") {
+    const cardIndex = cards.findIndex((card) => card.id === removed.id);
+    if (cardIndex >= 0) cards.splice(cardIndex, 1);
     removeFromBad(removed.id);
     if (cards.length === 0) {
       currentIndex = 0;
@@ -333,6 +421,7 @@ goodBtn.addEventListener("click", () => {
       return;
     }
   } else if (currentView === "bad") {
+    removeFromBad(removed.id);
     if (badCards.length === 0) {
       currentIndex = 0;
       setStatus("No bad cards left.");
