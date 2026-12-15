@@ -139,6 +139,51 @@ button:disabled {
   color: var(--muted);
 }
 
+.tag-filter {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+
+.tag-filter-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tag-filter h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.tag-filter p {
+  margin: 8px 0 12px;
+  color: var(--muted);
+}
+
+.tag-filter-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tag-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-2);
+  cursor: pointer;
+}
+
+.tag-option input {
+  accent-color: var(--accent);
+}
+
 .card-area {
   display: grid;
   grid-template-columns: auto 1fr auto;
