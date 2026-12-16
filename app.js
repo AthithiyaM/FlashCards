@@ -18,6 +18,13 @@ const tagFilterOptions = document.getElementById("tagFilterOptions");
 const clearTagFiltersBtn = document.getElementById("clearTagFiltersBtn");
 const indexLabel = document.getElementById("indexLabel");
 const countLabel = document.getElementById("countLabel");
+const editBtn = document.getElementById("editBtn");
+const exportBtn = document.getElementById("exportBtn");
+const editDialog = document.getElementById("editDialog");
+const editForm = document.getElementById("editForm");
+const editFront = document.getElementById("editFront");
+const editBack = document.getElementById("editBack");
+const editTags = document.getElementById("editTags");
 
 let cards = [];
 let originalCards = [];
@@ -25,6 +32,13 @@ let badCards = [];
 let currentIndex = 0;
 let currentView = "all";
 let selectedTags = new Set();
+let mediaAssets = new Map();
+let mediaObjectUrls = [];
+let sqlJsPromise;
+let deckStorageKey = "";
+let savedEdits = {};
+let editingCard = null;
+let deckName = "flashcards";
 
 function setStatus(message) {
   statusEl.textContent = message;
@@ -87,6 +101,8 @@ function updateControlState() {
   prevBtn.disabled = !hasActive;
   nextBtn.disabled = !hasActive;
   flipBtn.disabled = !hasActive;
+  editBtn.disabled = !hasActive;
+  exportBtn.disabled = !hasOriginal;
   shuffleBtn.disabled = !hasActive;
   goodBtn.disabled = !hasActive;
   badBtn.disabled = !hasActive;
@@ -98,6 +114,138 @@ function updateProgress() {
   const activeDeck = getActiveDeck();
   indexLabel.textContent = activeDeck.length ? String(currentIndex + 1) : "0";
   countLabel.textContent = String(activeDeck.length);
+}
+
+const safeHtmlTags = new Set([
+  "a", "b", "blockquote", "br", "code", "del", "div", "em", "font", "h1", "h2", "h3", "h4", "hr",
+  "i", "img", "li", "ol", "p", "pre", "s", "small", "span", "strong", "sub", "sup", "table", "tbody",
+  "td", "th", "thead", "tr", "u", "ul",
+]);
+
+function normalizedMediaName(value) {
+  try {
+    return decodeURIComponent(value).replace(/\\/g, "/").split("/").pop().toLowerCase();
+  } catch {
+    return value.replace(/\\/g, "/").split("/").pop().toLowerCase();
+  }
+}
+
+function safeStyleValue(value) {
+  return !/(url\s*\(|expression\s*\(|javascript:|[<>])/i.test(value)
+    && /^[a-zA-Z0-9#(),.%\s-]+$/.test(value);
+}
+
+function copySafeStyle(source, target) {
+  const allowedProperties = new Set([
+    "background-color", "color", "font-size", "font-style", "font-weight", "text-align", "text-decoration", "vertical-align",
+  ]);
+  for (const property of source.style) {
+    const value = source.style.getPropertyValue(property).trim();
+    if (allowedProperties.has(property) && safeStyleValue(value)) {
+      target.style.setProperty(property, value);
+    }
+  }
+}
+
+function appendSanitizedNode(parent, sourceNode) {
+  if (sourceNode.nodeType === Node.TEXT_NODE) {
+    parent.append(document.createTextNode(sourceNode.textContent ?? ""));
+    return;
+  }
+  if (sourceNode.nodeType !== Node.ELEMENT_NODE) return;
+
+  const tagName = sourceNode.tagName.toLowerCase();
+  if (!safeHtmlTags.has(tagName)) {
+    sourceNode.childNodes.forEach((child) => appendSanitizedNode(parent, child));
+    return;
+  }
+
+  const element = document.createElement(tagName);
+  if (tagName === "img") {
+    const reference = sourceNode.getAttribute("src") ?? "";
+    const imageUrl = mediaAssets.get(normalizedMediaName(reference));
+    if (!imageUrl) return;
+    element.src = imageUrl;
+    element.dataset.mediaRef = reference;
+    element.alt = sourceNode.getAttribute("alt") ?? "";
+    for (const dimension of ["width", "height"]) {
+      const value = sourceNode.getAttribute(dimension);
+      if (value && /^\d{1,4}$/.test(value)) element.setAttribute(dimension, value);
+    }
+    copySafeStyle(sourceNode, element);
+  } else {
+    if (tagName === "a") {
+      const href = sourceNode.getAttribute("href") ?? "";
+      try {
+        const parsed = new URL(href, window.location.href);
+        if (["http:", "https:", "mailto:"].includes(parsed.protocol)) {
+          element.href = parsed.href;
+          element.rel = "noopener noreferrer";
+          element.target = "_blank";
+        }
+      } catch { /* Drop malformed links while keeping their text. */ }
+    }
+    if (tagName === "font") {
+      const color = sourceNode.getAttribute("color") ?? "";
+      if (safeStyleValue(color)) element.style.color = color;
+    }
+    copySafeStyle(sourceNode, element);
+    sourceNode.childNodes.forEach((child) => appendSanitizedNode(element, child));
+  }
+  parent.append(element);
+}
+
+function renderCardContent(target, content) {
+  const parsed = new DOMParser().parseFromString(String(content ?? ""), "text/html");
+  const fragment = document.createDocumentFragment();
+  parsed.body.childNodes.forEach((node) => appendSanitizedNode(fragment, node));
+  target.replaceChildren(fragment);
+}
+
+function clearMediaAssets() {
+  mediaObjectUrls.forEach((url) => URL.revokeObjectURL(url));
+  mediaObjectUrls = [];
+  mediaAssets.clear();
+}
+
+// Identify the imported deck before applying any locally saved edits.
+function getDeckStorageKey(deck) {
+  const content = JSON.stringify(deck.map(({ front, back, tags }) => [front, back, tags]));
+  let first = 2166136261;
+  let second = 5381;
+  for (let i = 0; i < content.length; i += 1) {
+    const code = content.charCodeAt(i);
+    first = Math.imul(first ^ code, 16777619);
+    second = Math.imul(second, 33) ^ code;
+  }
+  return `flashcards.edits.v1.${content.length}.${first >>> 0}.${second >>> 0}`;
+}
+
+function restoreEdits(deck) {
+  deckStorageKey = getDeckStorageKey(deck);
+  savedEdits = {};
+  try {
+    const stored = JSON.parse(localStorage.getItem(deckStorageKey) || "{}");
+    if (stored && typeof stored === "object" && !Array.isArray(stored)) savedEdits = stored;
+    for (const card of deck) {
+      const edit = savedEdits[card.id];
+      if (!edit || typeof edit.front !== "string" || typeof edit.back !== "string" || !Array.isArray(edit.tags)) continue;
+      card.front = edit.front;
+      card.back = edit.back;
+      card.tags = edit.tags.filter((tag) => typeof tag === "string");
+    }
+  } catch { /* The deck still works when browser storage is unavailable. */ }
+}
+
+function editorHtml(field) {
+  const copy = field.cloneNode(true);
+  copy.querySelectorAll("img").forEach((image) => {
+    const reference = image.dataset.mediaRef;
+    if (reference) image.setAttribute("src", reference);
+    else image.remove();
+    image.removeAttribute("data-media-ref");
+  });
+  return copy.innerHTML;
 }
 
 function showCard(index) {
@@ -114,8 +262,8 @@ function showCard(index) {
   }
 
   const card = activeDeck[index];
-  frontEl.textContent = card.front;
-  backEl.textContent = card.back;
+  renderCardContent(frontEl, card.front);
+  renderCardContent(backEl, card.back);
   cardEl.classList.remove("is-flipped");
   updateProgress();
 }
@@ -211,9 +359,15 @@ function toCards(rows) {
 
 function loadCardsFromText(text, isTabSeparated = false) {
   const rows = isTabSeparated ? parseTSV(text) : parseCSV(text);
+  loadCardsFromRows(rows);
+}
+
+function loadCardsFromRows(rows) {
   const mappedCards = toCards(rows);
 
   if (mappedCards.length === 0) {
+    deckStorageKey = "";
+    savedEdits = {};
     setStatus("No usable rows found. Make sure the file has front and back columns.");
     cards = [];
     originalCards = [];
@@ -228,6 +382,7 @@ function loadCardsFromText(text, isTabSeparated = false) {
     return;
   }
 
+  restoreEdits(mappedCards);
   cards = mappedCards;
   originalCards = mappedCards.slice();
   badCards = [];
@@ -241,35 +396,64 @@ function loadCardsFromText(text, isTabSeparated = false) {
   updateControlState();
 }
 
-function loadCardsFromRows(rows) {
-  const mappedCards = toCards(rows);
+async function getSqlJs() {
+  if (typeof initSqlJs !== "function") throw new Error("Anki package support could not be loaded.");
+  if (!sqlJsPromise) {
+    sqlJsPromise = initSqlJs({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/${file}`,
+    });
+  }
+  return sqlJsPromise;
+}
 
-  if (mappedCards.length === 0) {
-    setStatus("No usable rows found. Make sure the file has front and back columns.");
-    cards = [];
-    originalCards = [];
-    badCards = [];
-    selectedTags.clear();
-    currentIndex = 0;
-    currentView = "all";
-    updateTabs();
-    updateTagFilters();
-    showCard(0);
-    updateControlState();
-    return;
+async function loadAnkiPackage(file) {
+  if (typeof JSZip === "undefined") throw new Error("Anki package support could not be loaded.");
+  clearMediaAssets();
+  setStatus("Reading Anki deck package…");
+
+  const zip = await JSZip.loadAsync(file);
+  const databaseEntry = ["collection.anki2", "collection.anki21"].map((name) => zip.file(name)).find(Boolean);
+  if (!databaseEntry) {
+    if (zip.file("collection.anki21b")) {
+      throw new Error("This package uses Anki's modern compressed format. Re-export it with Support older Anki versions checked and Include media checked.");
+    }
+    throw new Error("This Anki package has no supported collection database.");
   }
 
-  cards = mappedCards;
-  originalCards = mappedCards.slice();
-  badCards = [];
-  selectedTags.clear();
-  currentIndex = 0;
-  currentView = "all";
-  updateTabs();
-  updateTagFilters();
-  setStatus(`Loaded ${cards.length} cards.`);
-  showCard(currentIndex);
-  updateControlState();
+  const SQL = await getSqlJs();
+  const database = new SQL.Database(new Uint8Array(await databaseEntry.async("arraybuffer")));
+  let queryResult;
+  try {
+    queryResult = database.exec(
+      "SELECT n.flds, n.tags, MIN(c.id) AS first_card "
+      + "FROM notes n INNER JOIN cards c ON c.nid = n.id "
+      + "GROUP BY n.id ORDER BY first_card",
+    );
+  } finally {
+    database.close();
+  }
+  const records = queryResult[0]?.values ?? [];
+  const rows = records.map(([fields, tags]) => [
+    String(fields ?? "").split("\x1f")[0] ?? "",
+    String(fields ?? "").split("\x1f")[1] ?? "",
+    String(tags ?? "").trim(),
+  ]);
+
+  const mediaEntry = zip.file("media");
+  if (mediaEntry) {
+    const mediaIndex = JSON.parse(await mediaEntry.async("string"));
+    for (const [packedName, originalName] of Object.entries(mediaIndex)) {
+      const asset = zip.file(packedName);
+      if (!asset || typeof originalName !== "string") continue;
+      const blob = await asset.async("blob");
+      const url = URL.createObjectURL(blob);
+      mediaObjectUrls.push(url);
+      mediaAssets.set(normalizedMediaName(originalName), url);
+    }
+  }
+
+  loadCardsFromRows(rows);
+  setStatus(`Loaded ${cards.length} cards from the Anki package${mediaAssets.size ? ` with ${mediaAssets.size} media files` : ""}.`);
 }
 
 function shuffleDeck(deck) {
@@ -290,10 +474,22 @@ function switchView(view) {
 fileInput.addEventListener("change", (event) => {
   const file = event.target.files[0];
   if (!file) return;
+  deckName = file.name.replace(/\.[^.]+$/, "") || "flashcards";
 
   const fileName = file.name.toLowerCase();
   const isXlsx = fileName.endsWith(".xlsx");
+  const isAnkiPackage = fileName.endsWith(".apkg");
   const isTabSeparated = fileName.endsWith(".tsv") || fileName.endsWith(".txt");
+
+  if (isAnkiPackage) {
+    loadAnkiPackage(file).catch((error) => {
+      clearMediaAssets();
+      setStatus(error instanceof Error ? error.message : "Failed to read the Anki package.");
+    });
+    return;
+  }
+
+  clearMediaAssets();
 
   const reader = new FileReader();
   reader.onload = () => {
@@ -309,7 +505,7 @@ fileInput.addEventListener("change", (event) => {
         loadCardsFromText(text, isTabSeparated || hasTabs);
       }
     } catch (error) {
-      setStatus("Failed to parse the file. Check the format and try again.");
+      setStatus(error instanceof Error ? error.message : "Failed to parse the file. Check the format and try again.");
     }
   };
   reader.onerror = () => {
@@ -321,6 +517,72 @@ fileInput.addEventListener("change", (event) => {
   } else {
     reader.readAsText(file);
   }
+});
+
+editBtn.addEventListener("click", () => {
+  editingCard = getActiveDeck()[currentIndex];
+  if (!editingCard) return;
+  renderCardContent(editFront, editingCard.front);
+  renderCardContent(editBack, editingCard.back);
+  editTags.value = editingCard.tags.join(" ");
+  editDialog.showModal();
+  editFront.focus();
+});
+
+document.querySelectorAll("[data-format]").forEach((button) => {
+  // Keep the selection in the editable field when using the toolbar.
+  button.addEventListener("mousedown", (event) => event.preventDefault());
+  button.addEventListener("click", () => document.execCommand(button.dataset.format));
+});
+
+[editFront, editBack].forEach((field) => {
+  field.addEventListener("paste", (event) => {
+    event.preventDefault();
+    document.execCommand("insertText", false, event.clipboardData.getData("text/plain"));
+  });
+  field.addEventListener("drop", (event) => event.preventDefault());
+});
+
+document.getElementById("cancelEditBtn").addEventListener("click", () => editDialog.close());
+editDialog.addEventListener("close", () => { editingCard = null; });
+
+editForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!editingCard) return;
+  if (![editFront, editBack].some((field) => field.textContent.trim() || field.querySelector("img"))) {
+    setStatus("A card needs a front or a back.");
+    return;
+  }
+  editingCard.front = editorHtml(editFront);
+  editingCard.back = editorHtml(editBack);
+  editingCard.tags = [...new Set(editTags.value.trim().split(/\s+/).filter(Boolean))];
+  savedEdits[editingCard.id] = { front: editingCard.front, back: editingCard.back, tags: editingCard.tags };
+  let stored = false;
+  try {
+    localStorage.setItem(deckStorageKey, JSON.stringify(savedEdits));
+    stored = true;
+  } catch { /* Keep the edit in memory if browser storage is unavailable. */ }
+  const availableTags = new Set(originalCards.flatMap((card) => card.tags));
+  selectedTags = new Set([...selectedTags].filter((tag) => availableTags.has(tag)));
+  const editedIndex = getActiveDeck().indexOf(editingCard);
+  currentIndex = editedIndex >= 0 ? editedIndex : 0;
+  editDialog.close();
+  updateTagFilters();
+  showCard(currentIndex);
+  updateControlState();
+  setStatus(stored ? "Card saved in this browser." : "Card saved for this session. Export TSV to keep your changes.");
+});
+
+exportBtn.addEventListener("click", () => {
+  const quote = (value) => `"${String(value).replace(/"/g, '""')}"`;
+  const rows = originalCards.map((card) => [card.front, card.back, card.tags.join(" ")].map(quote).join("\t"));
+  const content = ["#separator:tab", "#html:true", "#tags column:3", ...rows].join("\n");
+  const url = URL.createObjectURL(new Blob([content], { type: "text/tab-separated-values;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${deckName}-edited.tsv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 
 prevBtn.addEventListener("click", () => {
@@ -375,6 +637,9 @@ resetBtn.addEventListener("click", () => {
 
 clearBtn.addEventListener("click", () => {
   fileInput.value = "";
+  clearMediaAssets();
+  deckStorageKey = "";
+  savedEdits = {};
   cards = [];
   originalCards = [];
   badCards = [];
@@ -464,7 +729,8 @@ badTab.addEventListener("click", () => {
   if (currentView !== "bad") switchView("bad");
 });
 
-cardEl.addEventListener("click", () => {
+cardEl.addEventListener("click", (event) => {
+  if (event.target.closest("a")) return;
   if (!getActiveDeck().length) return;
   cardEl.classList.toggle("is-flipped");
 });
@@ -477,6 +743,7 @@ cardEl.addEventListener("keydown", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
+  if (editDialog.open) return;
   const activeElement = document.activeElement;
   if (activeElement && (activeElement.tagName === "INPUT" || activeElement.tagName === "TEXTAREA")) {
     return;
