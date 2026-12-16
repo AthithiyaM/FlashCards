@@ -406,22 +406,93 @@ async function getSqlJs() {
   return sqlJsPromise;
 }
 
+function decompressAnkiData(bytes) {
+  if (typeof fzstd === "undefined") throw new Error("Anki decompression support could not be loaded.");
+  try {
+    return fzstd.decompress(bytes);
+  } catch {
+    throw new Error("This Anki package contains invalid compressed data.");
+  }
+}
+
+// Anki's modern media index is a protobuf MediaEntries message.
+function* readProtoFields(bytes) {
+  let offset = 0;
+  function readVarint() {
+    let value = 0;
+    let multiplier = 1;
+    for (let i = 0; i < 10 && offset < bytes.length; i += 1) {
+      const byte = bytes[offset++];
+      value += (byte & 0x7f) * multiplier;
+      if (!(byte & 0x80)) return value;
+      multiplier *= 128;
+    }
+    throw new Error("This Anki package has an invalid media index.");
+  }
+  while (offset < bytes.length) {
+    const tag = readVarint();
+    const number = Math.floor(tag / 8);
+    const wire = tag % 8;
+    if (!number) throw new Error("This Anki package has an invalid media index.");
+    if (wire === 0) {
+      yield { number, wire, value: readVarint() };
+    } else if (wire === 2) {
+      const length = readVarint();
+      if (!Number.isSafeInteger(length) || length > bytes.length - offset) {
+        throw new Error("This Anki package has an invalid media index.");
+      }
+      const value = bytes.subarray(offset, offset + length);
+      offset += length;
+      yield { number, wire, value };
+    } else if (wire === 1 || wire === 5) {
+      offset += wire === 1 ? 8 : 4;
+      if (offset > bytes.length) throw new Error("This Anki package has an invalid media index.");
+    } else {
+      throw new Error("This Anki package has an invalid media index.");
+    }
+  }
+}
+
+function parseAnkiMediaIndex(bytes) {
+  const decoder = new TextDecoder();
+  const entries = [];
+  for (const field of readProtoFields(bytes)) {
+    if (field.number !== 1 || field.wire !== 2) continue;
+    let name = "";
+    for (const entryField of readProtoFields(field.value)) {
+      if (entryField.number === 1 && entryField.wire === 2) name = decoder.decode(entryField.value);
+    }
+    entries.push(name);
+  }
+  return entries;
+}
+
+function mediaMimeType(name) {
+  const extension = name.toLowerCase().split(".").pop();
+  return {
+    jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif",
+    webp: "image/webp", avif: "image/avif", svg: "image/svg+xml", bmp: "image/bmp",
+    ico: "image/x-icon",
+  }[extension] || "application/octet-stream";
+}
+
 async function loadAnkiPackage(file) {
   if (typeof JSZip === "undefined") throw new Error("Anki package support could not be loaded.");
   clearMediaAssets();
   setStatus("Reading Anki deck package…");
 
   const zip = await JSZip.loadAsync(file);
-  const databaseEntry = ["collection.anki2", "collection.anki21"].map((name) => zip.file(name)).find(Boolean);
+  // Modern packages can also contain a legacy compatibility database.
+  const modernDatabase = zip.file("collection.anki21b");
+  const databaseEntry = modernDatabase || ["collection.anki21", "collection.anki2"].map((name) => zip.file(name)).find(Boolean);
   if (!databaseEntry) {
-    if (zip.file("collection.anki21b")) {
-      throw new Error("This package uses Anki's modern compressed format. Re-export it with Support older Anki versions checked and Include media checked.");
-    }
     throw new Error("This Anki package has no supported collection database.");
   }
 
   const SQL = await getSqlJs();
-  const database = new SQL.Database(new Uint8Array(await databaseEntry.async("arraybuffer")));
+  let databaseBytes = await databaseEntry.async("uint8array");
+  if (modernDatabase) databaseBytes = decompressAnkiData(databaseBytes);
+  const database = new SQL.Database(databaseBytes);
   let queryResult;
   try {
     queryResult = database.exec(
@@ -441,11 +512,19 @@ async function loadAnkiPackage(file) {
 
   const mediaEntry = zip.file("media");
   if (mediaEntry) {
-    const mediaIndex = JSON.parse(await mediaEntry.async("string"));
-    for (const [packedName, originalName] of Object.entries(mediaIndex)) {
+    let entries;
+    if (modernDatabase) {
+      const mediaBytes = decompressAnkiData(await mediaEntry.async("uint8array"));
+      entries = parseAnkiMediaIndex(mediaBytes).map((name, index) => [String(index), name]);
+    } else {
+      entries = Object.entries(JSON.parse(await mediaEntry.async("string")));
+    }
+    for (const [packedName, originalName] of entries) {
       const asset = zip.file(packedName);
-      if (!asset || typeof originalName !== "string") continue;
-      const blob = await asset.async("blob");
+      if (!asset || typeof originalName !== "string" || !originalName) continue;
+      let bytes = await asset.async("uint8array");
+      if (modernDatabase) bytes = decompressAnkiData(bytes);
+      const blob = new Blob([bytes], { type: mediaMimeType(originalName) });
       const url = URL.createObjectURL(blob);
       mediaObjectUrls.push(url);
       mediaAssets.set(normalizedMediaName(originalName), url);
