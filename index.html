@@ -17,7 +17,7 @@
           />
           <div class="brand-text">
             <h1>Flashcards</h1>
-            <p>Load a CSV, Anki TSV/TXT export, or XLSX and flip through the cards.</p>
+            <p>Load a CSV, Anki TSV/TXT export, Anki deck package, or XLSX and flip through the cards.</p>
           </div>
         </div>
         <div class="controls">
@@ -25,7 +25,7 @@
             <input
               id="csvFile"
               type="file"
-              accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              accept=".csv,.tsv,.txt,.apkg,text/csv,text/tab-separated-values,application/vnd.anki,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             />
             <span>Choose File</span>
           </label>
@@ -71,6 +71,8 @@
         </div>
         <div class="toolbar-actions">
           <button id="flipBtn" type="button" class="secondary" disabled>Flip</button>
+          <button id="editBtn" type="button" class="secondary" disabled>Edit card</button>
+          <button id="exportBtn" type="button" class="secondary" disabled>Export TSV</button>
           <button id="shuffleBtn" type="button" class="secondary" disabled>Shuffle</button>
           <button id="resetBtn" type="button" class="secondary" disabled>Reset Order</button>
           <button id="badBtn" type="button" class="secondary bad" disabled>Bad</button>
@@ -78,12 +80,35 @@
         </div>
       </section>
 
+      <dialog id="editDialog" class="edit-dialog" aria-labelledby="editTitle">
+        <form id="editForm">
+          <h2 id="editTitle">Edit card</h2>
+          <p>Edit the text directly. Use the formatting buttons to style your selection.</p>
+          <div class="format-tools" aria-label="Text formatting">
+            <button type="button" class="secondary" data-format="bold" aria-label="Bold"><b>B</b></button>
+            <button type="button" class="secondary" data-format="italic" aria-label="Italic"><i>I</i></button>
+            <button type="button" class="secondary" data-format="underline" aria-label="Underline"><u>U</u></button>
+          </div>
+          <label id="editFrontLabel">Front</label>
+          <div id="editFront" class="edit-field" contenteditable="true" role="textbox" aria-labelledby="editFrontLabel" aria-multiline="true"></div>
+          <label id="editBackLabel">Back</label>
+          <div id="editBack" class="edit-field" contenteditable="true" role="textbox" aria-labelledby="editBackLabel" aria-multiline="true"></div>
+          <label for="editTags">Tags (separate with spaces)</label>
+          <input id="editTags" type="text" />
+          <div class="edit-actions">
+            <button id="cancelEditBtn" type="button" class="secondary">Cancel</button>
+            <button type="submit">Save changes</button>
+          </div>
+        </form>
+      </dialog>
+
       <section class="help">
         <h2>File format</h2>
-        <p>Use front and back columns. Anki text exports can include a third, space-separated tags column. CSV and XLSX files are also supported. Example TSV:</p>
+        <p>Use front and back columns. Anki text exports can include a third, space-separated tags column. For Anki images, export an .apkg with Include media and Support older Anki versions checked. CSV and XLSX files are also supported. Example TSV:</p>
         <pre><code>What is the capital of France?&#9;Paris&#9;Yellow Lecture1
 What is 2 + 2?&#9;4&#9;Lecture1 SlideQuestion</code></pre>
         <p>Filters match all selected tags and keep the cards in their imported order.</p>
+        <p>Edit card opens the current card for editing. Changes are saved in this browser for the same imported deck when storage is available. Export TSV downloads the edited cards and tags. Images remain referenced by filename in TSV exports.</p>
         <pre><code>Capital of France,Paris
 "2 + 2",4
 "Term with, comma","Definition with, comma"</code></pre>
@@ -91,6 +116,8 @@ What is 2 + 2?&#9;4&#9;Lecture1 SlideQuestion</code></pre>
     </main>
 
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/sql-wasm.js"></script>
     <script src="app.js"></script>
   </body>
 </html>
